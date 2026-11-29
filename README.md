@@ -1,4 +1,5 @@
 # BSDNetworking.framework - Extensions to Network.framework
+![CI](https://github.com/Saladin5101/BSDNetworking/actions/workflows/main.yml/badge.svg)<br>
 I once hoped to write an iPXE server in Swift on macOS to install Fedora on all the computers in my home. (Yes, a rather ironic idea.)
 But our `Network.framework` has many problems, they make `Network.framework` is not better than BSD socket.
 My idea is: why we don't write a framework for Swift, let Swift can use the socket of BSD?
