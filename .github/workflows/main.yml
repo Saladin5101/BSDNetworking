@@ -44,9 +44,6 @@ jobs:
           key: ${{ runner.os }}-spm-${{ hashFiles('**/Package.resolved') }}
           restore-keys: |
             ${{ runner.os }}-spm-
-
-      - name: Official FOSSA Action
-        uses: fossas/fossa-action@v2.0.0
         
       - name: Run SwiftLint
         run: |
