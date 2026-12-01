@@ -124,13 +124,22 @@ public struct SocketAddress: Sendable, Equatable {
         self.length = socklen_t(MemoryLayout<sockaddr_in6>.size)
     }
 
-    /// Copy a raw BSD `sockaddr` into Swift storage.
+    /// Copy a raw BSD `sockaddr` into Swift storage with length validation.
+    ///
+    /// - Parameters:
+    ///   - ptr: Pointer to a `sockaddr` structure.
+    ///   - length: Reported length of the address (from `recvfrom`, `getpeername`, etc.).
+    /// - Precondition: `length` must not exceed `MemoryLayout<sockaddr_storage>.size`.
     public init(copying ptr: UnsafePointer<sockaddr>, length: socklen_t) {
+        let maxLen = MemoryLayout<sockaddr_storage>.size
+        let clampedLen = min(Int(length), maxLen)
+
         var storage = sockaddr_storage()
-        let copyLen = min(Int(length), MemoryLayout<sockaddr_storage>.size)
-        memcpy(&storage, ptr, copyLen)
+        memcpy(&storage, ptr, clampedLen)
+
         self.storage = storage
-        self.length = length
+        // Store the clamped length so subsequent syscalls never read past the buffer.
+        self.length = socklen_t(clampedLen)
     }
 
     /// The address family (e.g. `AF_INET`, `AF_INET6`).

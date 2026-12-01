@@ -84,20 +84,51 @@ internal func CMSG_FIRSTHDR(_ mhdr: UnsafeMutablePointer<msghdr>) -> UnsafeMutab
 }
 
 /// Get next control message header.
+///
+/// POSIX Issue 8 (Austin Group Defect 978/1056) semantics:
+/// - If `cmsg` is NULL, behave like `CMSG_FIRSTHDR`.
+/// - The returned pointer is suitably aligned for `cmsghdr`.
+/// - The next header must fit entirely within the ancillary data buffer,
+///   including the payload length declared in its `cmsg_len` field.
 @inline(__always)
-internal func CMSG_NXTHDR(_ mhdr: UnsafeMutablePointer<msghdr>, _ cmsg: UnsafeMutablePointer<cmsghdr>) -> UnsafeMutablePointer<cmsghdr>? {
-    // Advance by the aligned length of the current message
-    let alignedCurrentLen = _CMSG_ALIGN(Int(cmsg.pointee.cmsg_len))
-    let next = UnsafeMutableRawPointer(cmsg).advanced(by: alignedCurrentLen)
-    
+internal func CMSG_NXTHDR(_ mhdr: UnsafeMutablePointer<msghdr>, _ cmsg: UnsafeMutablePointer<cmsghdr>?) -> UnsafeMutablePointer<cmsghdr>? {
+    // NULL cmsg -> equivalent to CMSG_FIRSTHDR
+    guard let cmsg = cmsg else {
+        return CMSG_FIRSTHDR(mhdr)
+    }
+
+    let hdrAlignedSize = _CMSG_ALIGN(MemoryLayout<cmsghdr>.size)
+    let curAlignedLen = _CMSG_ALIGN(Int(cmsg.pointee.cmsg_len))
+
+    // Defensive: cmsg_len must be at least the aligned header size
+    guard curAlignedLen >= hdrAlignedSize else { return nil }
+
+    // Advance to the next header start, then align the pointer itself
+    let nextRaw = UnsafeMutableRawPointer(cmsg).advanced(by: curAlignedLen)
+    let nextAligned = alignPointerUp(nextRaw, to: hdrAlignedSize)
+
     guard let control = mhdr.pointee.msg_control else { return nil }
-    let end = UnsafeMutableRawPointer(control).advanced(by: Int(mhdr.pointee.msg_controllen))
-    
-    // The next header must fit entirely within the remaining space
-    let minNextSize = _CMSG_ALIGN(MemoryLayout<cmsghdr>.size)
-    guard next.advanced(by: minNextSize) <= end else { return nil }
-    
-    return next.bindMemory(to: cmsghdr.self, capacity: 1)
+    let bufferEnd = UnsafeMutableRawPointer(control).advanced(by: Int(mhdr.pointee.msg_controllen))
+
+    // Must have room for at least one full cmsghdr
+    guard nextAligned.advanced(by: hdrAlignedSize) <= bufferEnd else { return nil }
+
+    let nextHdr = nextAligned.bindMemory(to: cmsghdr.self, capacity: 1)
+    let nextTotalLen = _CMSG_ALIGN(Int(nextHdr.pointee.cmsg_len))
+
+    // The next header's declared length must be valid and fit entirely in the buffer
+    guard nextTotalLen >= hdrAlignedSize,
+          nextAligned.advanced(by: nextTotalLen) <= bufferEnd else { return nil }
+
+    return nextHdr
+}
+
+/// Align pointer up to the given alignment boundary.
+@inline(__always)
+private func alignPointerUp(_ ptr: UnsafeMutableRawPointer, to alignment: Int) -> UnsafeMutableRawPointer {
+    let addr = Int(bitPattern: ptr)
+    let aligned = (addr + alignment - 1) & ~(alignment - 1)
+    return UnsafeMutableRawPointer(bitPattern: aligned)!
 }
 
 /// Get data pointer from control message header.
@@ -155,6 +186,10 @@ internal func controlSpace(for messages: [SocketControlMessage]) -> Int {
 }
 
 internal func serialize(controlMessages: [SocketControlMessage], into buffer: UnsafeMutableRawBufferPointer, msghdr: inout msghdr) {
+    // Zero-initialize the entire control buffer so that CMSG_NXTHDR can safely
+    // walk the chain (POSIX requires zero padding after the last cmsghdr).
+    buffer.initializeMemory(as: UInt8.self, repeating: 0)
+
     msghdr.msg_control = buffer.baseAddress
     msghdr.msg_controllen = socklen_t(buffer.count)
 
@@ -165,10 +200,11 @@ internal func serialize(controlMessages: [SocketControlMessage], into buffer: Un
         cmsg.pointee.cmsg_type = msg.type
         cmsg.pointee.cmsg_len = socklen_t(CMSG_LEN(msg.data.count))
 
-        msg.data.withUnsafeBytes { src in
-            guard let base = src.baseAddress else { return }
-            memcpy(CMSG_DATA(cmsg), base, msg.data.count)
-        }
+        // SAFE: Copy directly while buffer is alive; no escaping pointers.
+        msg.data.copyBytes(to: UnsafeMutableRawBufferPointer(
+            start: CMSG_DATA(cmsg),
+            count: msg.data.count
+        ))
 
         current = CMSG_NXTHDR(&msghdr, cmsg)
     }

@@ -47,11 +47,12 @@ public final class Socket: @unchecked Sendable {
     public init(domain: Int32, type: Int32, protocol: Int32 = 0) throws {
         fd = Darwin.socket(domain, type, `protocol`)
         guard fd >= 0 else {
+            let err = errno
             throw BSDNetworkError.socketCreationFailed(
                 domain: domain,
                 type: type,
                 protocol: `protocol`,
-                errno: errno
+                errno: err
             )
         }
     }
@@ -88,7 +89,8 @@ public final class Socket: @unchecked Sendable {
             Darwin.setsockopt(fd, level.rawValue, name.rawValue, ptr, socklen_t(MemoryLayout<Int32>.size))
         }
         guard result == 0 else {
-            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: errno)
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: err)
         }
     }
 
@@ -101,7 +103,8 @@ public final class Socket: @unchecked Sendable {
             Darwin.getsockopt(fd, level.rawValue, name.rawValue, ptr, &len)
         }
         guard result == 0 else {
-            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: errno)
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: err)
         }
         return value
     }
@@ -114,7 +117,8 @@ public final class Socket: @unchecked Sendable {
             Darwin.setsockopt(fd, level.rawValue, name.rawValue, ptr, socklen_t(MemoryLayout<Value>.size))
         }
         guard result == 0 else {
-            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: errno)
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: level.rawValue, option: name.rawValue, errno: err)
         }
     }
 
@@ -123,7 +127,8 @@ public final class Socket: @unchecked Sendable {
         try assertOpen()
         let result = Darwin.setsockopt(fd, level, option, value.baseAddress, socklen_t(value.count))
         guard result == 0 else {
-            throw BSDNetworkError.optionFailed(level: level, option: option, errno: errno)
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: level, option: option, errno: err)
         }
     }
 
@@ -132,7 +137,8 @@ public final class Socket: @unchecked Sendable {
         try assertOpen()
         let result = Darwin.getsockopt(fd, level, option, value.baseAddress, length)
         guard result == 0 else {
-            throw BSDNetworkError.optionFailed(level: level, option: option, errno: errno)
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: level, option: option, errno: err)
         }
     }
 
@@ -147,7 +153,16 @@ public final class Socket: @unchecked Sendable {
     }
 
     public func enableReusePort() throws {
-        try setIntOption(.reusePort, value: 1)
+        // SO_REUSEPORT is not available on all Darwin variants (e.g. older iOS/tvOS).
+        // Use a runtime check: try to set, ignore ENOPROTOOPT.
+        do {
+            try setIntOption(.reusePort, value: 1)
+        } catch let err as BSDNetworkError {
+            if case .optionFailed(_, _, let code) = err, code == ENOPROTOOPT {
+                return // silently ignore
+            }
+            throw err
+        }
     }
 
     public func enableKeepAlive() throws {
@@ -229,7 +244,8 @@ public final class Socket: @unchecked Sendable {
         try address.withSockaddrPointer { ptr, length in
             let result = Darwin.bind(fd, ptr, length)
             guard result == 0 else {
-                throw BSDNetworkError.bindFailed(errno: errno)
+                let err = errno
+                throw BSDNetworkError.bindFailed(errno: err)
             }
         }
     }
@@ -239,7 +255,8 @@ public final class Socket: @unchecked Sendable {
         try address.withSockaddrPointer { ptr, length in
             let result = Darwin.connect(fd, ptr, length)
             guard result == 0 else {
-                throw BSDNetworkError.connectFailed(errno: errno)
+                let err = errno
+                throw BSDNetworkError.connectFailed(errno: err)
             }
         }
     }
@@ -248,7 +265,8 @@ public final class Socket: @unchecked Sendable {
         try assertOpen()
         let result = Darwin.listen(fd, backlog)
         guard result == 0 else {
-            throw BSDNetworkError.listenFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.listenFailed(errno: err)
         }
     }
 
@@ -264,7 +282,8 @@ public final class Socket: @unchecked Sendable {
         }
 
         guard clientFD >= 0 else {
-            throw BSDNetworkError.acceptFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.acceptFailed(errno: err)
         }
 
         let clientSocket = Socket(existingFD: clientFD)
@@ -297,13 +316,15 @@ public final class Socket: @unchecked Sendable {
                     }
                 }
                 guard result >= 0 else {
-                    throw BSDNetworkError.sendFailed(errno: errno)
+                    let err = errno
+                    throw BSDNetworkError.sendFailed(errno: err)
                 }
                 return Int(result)
             } else {
                 let result = Darwin.send(fd, baseAddress, rawBufferPtr.count, flags)
                 guard result >= 0 else {
-                    throw BSDNetworkError.sendFailed(errno: errno)
+                    let err = errno
+                    throw BSDNetworkError.sendFailed(errno: err)
                 }
                 return Int(result)
             }
@@ -331,7 +352,8 @@ public final class Socket: @unchecked Sendable {
             }
 
             guard byteCount >= 0 else {
-                throw BSDNetworkError.receiveFailed(errno: errno)
+                let err = errno
+                throw BSDNetworkError.receiveFailed(errno: err)
             }
 
             let payload = Data(bytes: baseAddress, count: Int(byteCount))
@@ -390,19 +412,20 @@ public final class Socket: @unchecked Sendable {
 
                         let bytesSent = Darwin.sendmsg(fd, &msghdr, 0)
                         guard bytesSent >= 0 else {
-                            throw BSDNetworkError.sendFailed(errno: errno)
+                            let err = errno
+                            throw BSDNetworkError.sendFailed(errno: err)
                         }
                         return Int(bytesSent)
                     } else {
                         let space = controlSpace(for: controlMessages)
-                        // FIX: Store array in local variable before calling mutating method
                         var controlBuffer = [UInt8](repeating: 0, count: space)
                         return try controlBuffer.withUnsafeMutableBytes { controlBufferPtr in
                             serialize(controlMessages: controlMessages, into: controlBufferPtr, msghdr: &msghdr)
 
                             let bytesSent = Darwin.sendmsg(fd, &msghdr, 0)
                             guard bytesSent >= 0 else {
-                                throw BSDNetworkError.sendFailed(errno: errno)
+                                let err = errno
+                                throw BSDNetworkError.sendFailed(errno: err)
                             }
                             return Int(bytesSent)
                         }
@@ -416,9 +439,17 @@ public final class Socket: @unchecked Sendable {
     ///
     /// This is the primary mechanism for extracting `IP_RECVIF` (ingress interface)
     /// and `IP_PKTINFO` (destination interface/address) metadata.
+    ///
+    /// Implements dynamic buffer growth: if `MSG_CTRUNC` is reported, the control
+    /// buffer is doubled and the call is retried until all ancillary data fits.
     public func recvmsg(maxSize: Int = 65535, flags: Int32 = 0) throws -> SocketMessage {
         try assertOpen()
         var buffer = [UInt8](repeating: 0, count: maxSize)
+
+        // Initial control buffer size: enough for common IPv4/IPv6 ancillary data.
+        var controlBufferSize = CMSG_SPACE(MemoryLayout<in_pktinfo>.size) +
+                                CMSG_SPACE(MemoryLayout<sockaddr_dl>.size) +
+                                CMSG_SPACE(MemoryLayout<in6_pktinfo>.size)
 
         return try buffer.withUnsafeMutableBytes { rawBufferPtr in
             guard let baseAddress = rawBufferPtr.baseAddress else {
@@ -431,7 +462,6 @@ public final class Socket: @unchecked Sendable {
             )
             var sender = sockaddr_storage()
 
-            // Keep iov and sender points alive
             return try withUnsafeMutablePointer(to: &iov) { iovPtr in
                 return try withUnsafeMutablePointer(to: &sender) { senderPtr in
                     var msghdr = msghdr()
@@ -440,22 +470,28 @@ public final class Socket: @unchecked Sendable {
                     msghdr.msg_iov = iovPtr
                     msghdr.msg_iovlen = 1
 
-                    let controlSpaceSize = CMSG_SPACE(MemoryLayout<in_pktinfo>.size) +
-                                           CMSG_SPACE(MemoryLayout<sockaddr_dl>.size) +
-                                           CMSG_SPACE(MemoryLayout<in6_pktinfo>.size)
+                    // Loop to handle MSG_CTRUNC by growing the control buffer.
+                    while true {
+                        var controlBuffer = [UInt8](repeating: 0, count: controlBufferSize)
+                        let byteCount = try controlBuffer.withUnsafeMutableBytes { controlBufferPtr -> Int in
+                            msghdr.msg_control = controlBufferPtr.baseAddress
+                            msghdr.msg_controllen = socklen_t(controlBufferSize)
 
-                    // FIX: Store array in local variable before calling mutating method
-                    var controlBuffer = [UInt8](repeating: 0, count: controlSpaceSize)
-                    return try controlBuffer.withUnsafeMutableBytes { controlBufferPtr in
-                        msghdr.msg_control = controlBufferPtr.baseAddress
-                        msghdr.msg_controllen = socklen_t(controlSpaceSize)
-
-                        let byteCount = Darwin.recvmsg(fd, &msghdr, flags)
-                        guard byteCount >= 0 else {
-                            throw BSDNetworkError.receiveFailed(errno: errno)
+                            let rc = Darwin.recvmsg(fd, &msghdr, flags)
+                            guard rc >= 0 else {
+                                let err = errno
+                                throw BSDNetworkError.receiveFailed(errno: err)
+                            }
+                            return Int(rc)
                         }
 
-                        let payload = Data(bytes: baseAddress, count: Int(byteCount))
+                        // If control data was truncated, grow buffer and retry.
+                        if (msghdr.msg_flags & MSG_CTRUNC) != 0 {
+                            controlBufferSize *= 2
+                            continue
+                        }
+
+                        let payload = Data(bytes: baseAddress, count: byteCount)
 
                         let address: SocketAddress?
                         if byteCount > 0 || msghdr.msg_namelen > 0 {
@@ -480,11 +516,16 @@ public final class Socket: @unchecked Sendable {
     // MARK: - File descriptor control
 
     /// Enable or disable non-blocking I/O via `fcntl` (`O_NONBLOCK`).
+    ///
+    /// Note: This implementation uses a non-atomic read-modify-write sequence.
+    /// It is safe only when called from a single thread. For true atomicity
+    /// on macOS 10.16+/iOS 14+, create the socket with `SOCK_NONBLOCK`.
     public func setNonBlocking(_ nonBlocking: Bool) throws {
         try assertOpen()
         let flags = Darwin.fcntl(fd, F_GETFL)
         guard flags >= 0 else {
-            throw BSDNetworkError.fcntlFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.fcntlFailed(errno: err)
         }
 
         var newFlags = flags
@@ -496,7 +537,8 @@ public final class Socket: @unchecked Sendable {
 
         let result = Darwin.fcntl(fd, F_SETFL, newFlags)
         guard result == 0 else {
-            throw BSDNetworkError.fcntlFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.fcntlFailed(errno: err)
         }
     }
 
@@ -512,7 +554,8 @@ public final class Socket: @unchecked Sendable {
             }
         }
         guard result == 0 else {
-            throw BSDNetworkError.receiveFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.receiveFailed(errno: err)
         }
 
         return withUnsafePointer(to: &storage) { ptr in
@@ -534,7 +577,8 @@ public final class Socket: @unchecked Sendable {
             }
         }
         guard result == 0 else {
-            throw BSDNetworkError.receiveFailed(errno: errno)
+            let err = errno
+            throw BSDNetworkError.receiveFailed(errno: err)
         }
 
         return withUnsafePointer(to: &storage) { ptr in
