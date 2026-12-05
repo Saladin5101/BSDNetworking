@@ -8,7 +8,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly" # 每周检查一次
+      interval: "weekly"
 
   - package-ecosystem: "swift"
     directory: "/"
