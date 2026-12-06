@@ -22,99 +22,119 @@ import Darwin
 /// A UDP server that supports receiving broadcast packets with interface metadata
 /// via `recvmsg` and `IP_RECVIF`/`IP_PKTINFO`.
 public final class UDPServer: @unchecked Sendable {
+    private typealias Packet = (Data, SocketAddress, [SocketControlMessage])
+
     private let socket: Socket
-    private let port: UInt16
     private let receiveBufferSize: Int
+    private let queue = DispatchQueue(label: "com.bsdnetworking.udpserver", qos: .userInitiated)
+
+    // Accessed only on queue. Removing an entry gives that path sole ownership of completion.
+    private var pendingReceives: [UUID: (Result<Packet, Error>) -> Void] = [:]
 
     public init(port: UInt16, receiveBufferSize: Int = 65535) throws {
-        self.port = port
         self.receiveBufferSize = receiveBufferSize
 
-        // Create IPv4 UDP socket
-        socket = try Socket(domain: AF_INET, type: SOCK_DGRAM, protocol: IPPROTO_UDP)
+        socket = try Socket(domain: .inet, type: .dgram, protocol: IPPROTO_UDP)
 
-        // Allow binding to privileged ports (requires root or appropriate entitlement)
-        // Allow address reuse for quick restarts
         try socket.enableReuseAddress()
         try socket.enableReusePort()
-
-        // Enable broadcast reception
         try socket.enableBroadcast()
-
-        // CRITICAL: Enable IP_RECVIF to get ingress interface index via recvmsg
         try socket.enableIPv4RecvIf()
-
-        // CRITICAL: Enable IP_PKTINFO to get destination address/interface via recvmsg
         try socket.enableIPv4PacketInfo()
 
-        // Bind to INADDR_ANY on the specified port
+        // Bind to INADDR_ANY
         let anyAddress = in_addr(s_addr: INADDR_ANY)
         let bindAddr = SocketAddress(ipv4Address: anyAddress, port: port)
         try socket.bind(to: bindAddr)
-
-        // Set non-blocking for async integration
-        try socket.setNonBlocking(true)
     }
 
-    /// Receive a single packet with full ancillary data.
-    ///
-    /// Returns the payload, sender address, and control messages containing
-    /// interface metadata (ingress interface via IP_RECVIF, destination via IP_PKTINFO).
+    /// Receive a single packet with full ancillary data asynchronously.
+    /// Cancelling the task stops this receive without closing the server.
     public func receive() async throws -> (Data, SocketAddress, [SocketControlMessage]) {
-        return try await withCheckedThrowingContinuation { continuation in
-            do {
-                let message = try socket.recvmsg(maxSize: receiveBufferSize)
-                let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
-                continuation.resume(returning: (message.payload, addr, message.controlMessages))
-            } catch {
-                continuation.resume(throwing: error)
+        try Task.checkCancellation()
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    self.startReceive(id, continuation: continuation)
+                }
+                // Cancellation may have queued its callback before registration was queued.
+                if Task.isCancelled {
+                    cancelReceive(id)
+                }
             }
+        } onCancel: {
+            self.cancelReceive(id)
         }
     }
 
-    /// Receive a packet synchronously (blocking).
+    private func startReceive(_ id: UUID, continuation: CheckedContinuation<Packet, Error>) {
+        guard !socket.isClosed else {
+            continuation.resume(throwing: BSDNetworkError.socketClosed)
+            return
+        }
+
+        // Give the dispatch source its own descriptor, which must stay open until
+        // its cancellation handler runs, even if close() closes the server socket.
+        let fd = Darwin.dup(socket.fd)
+        guard fd >= 0 else {
+            continuation.resume(throwing: BSDNetworkError.receiveFailed(errno: errno))
+            return
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setCancelHandler { _ = Darwin.close(fd) }
+        source.setEventHandler {
+            do {
+                // Another receive may have consumed the datagram that made the socket readable.
+                let packet = try self.receivePacket(flags: MSG_DONTWAIT)
+                self.finishReceive(id, with: .success(packet))
+            } catch BSDNetworkError.receiveFailed(let code) where code == EAGAIN || code == EWOULDBLOCK || code == EINTR {
+                return
+            } catch {
+                self.finishReceive(id, with: .failure(error))
+            }
+        }
+        pendingReceives[id] = { result in
+            source.cancel()
+            continuation.resume(with: result)
+        }
+        source.resume()
+    }
+
+    private func cancelReceive(_ id: UUID) {
+        queue.async {
+            self.finishReceive(id, with: .failure(CancellationError()))
+        }
+    }
+
+    private func finishReceive(_ id: UUID, with result: Result<Packet, Error>) {
+        pendingReceives.removeValue(forKey: id)?(result)
+    }
+
+    /// Receive a packet synchronously (blocking). Useful inside your own loops.
     public func receiveSync() throws -> (Data, SocketAddress, [SocketControlMessage]) {
-        let message = try socket.recvmsg(maxSize: receiveBufferSize)
+        try receivePacket(flags: 0)
+    }
+
+    private func receivePacket(flags: Int32) throws -> Packet {
+        let message = try socket.recvmsg(maxSize: receiveBufferSize, flags: flags)
         let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
         return (message.payload, addr, message.controlMessages)
     }
 
     /// Send a reply to a specific address on a specific interface.
-    ///
-    /// Use the `interfaceIndex` from received packet's `IP_RECVIF` or `IP_PKTINFO`
-    /// to ensure the response goes out the correct interface.
-    public func sendReply(_ data: Data, to address: SocketAddress, interfaceIndex: UInt32? = nil) throws {
+    public func sendReply(_ data: Data, to address: SocketAddress, interfaceIndex: UInt32) throws {
         var message = SocketMessage(payload: data, address: address)
 
-        if let ifIndex = interfaceIndex {
-            // Attach IP_PKTINFO to specify outgoing interface
-            var pktinfo = in_pktinfo()
-            if let ipv4 = address.ipv4 {
-                pktinfo.ipi_addr = ipv4.address
-            }
-            pktinfo.ipi_ifindex = ifIndex
-            pktinfo.ipi_spec_dst = in_addr(s_addr: 0)
-
-            let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
-            let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
-            message.controlMessages = [controlMsg]
-        }
-
-        _ = try socket.sendmsg(message)
-    }
-
-    /// Send a broadcast reply (e.g., DHCP OFFER/ACK to 255.255.255.255).
-    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32) throws {
-        let broadcastAddr = in_addr(s_addr: INADDR_BROADCAST)
-        let addr = SocketAddress(ipv4Address: broadcastAddr, port: port)
-
-        var message = SocketMessage(payload: data, address: addr)
-
-        // Specify the outgoing interface via IP_PKTINFO
+        // Construct IP_PKTINFO
         var pktinfo = in_pktinfo()
-        pktinfo.ipi_addr = in_addr(s_addr: 0) // Let kernel fill source
-        pktinfo.ipi_ifindex = fromInterfaceIndex
-        pktinfo.ipi_spec_dst = in_addr(s_addr: 0)
+        pktinfo.ipi_ifindex = interfaceIndex
+        
+        // Fetch source IP and populate it to prevent EINVAL errors.
+        if let ip = try? InterfaceEnumerator.ipv4Address(forInterface: interfaceIndex) {
+            pktinfo.ipi_spec_dst = ip
+        }
 
         let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
         let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
@@ -123,13 +143,48 @@ public final class UDPServer: @unchecked Sendable {
         _ = try socket.sendmsg(message)
     }
 
-    /// Get the local port we're bound to (useful if port 0 was requested).
+    /// Send a broadcast reply to the server's bound port on the given interface.
+    /// DHCP replies must use the overload with `targetPort: 68`.
+    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32) throws {
+        try sendBroadcast(data, fromInterfaceIndex: fromInterfaceIndex, targetPort: getBoundPort())
+    }
+
+    /// Send a broadcast reply to 255.255.255.255 on the given interface and destination port.
+    /// Throws if the interface lookup fails or the interface has no IPv4 address.
+    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32, targetPort: UInt16) throws {
+        guard fromInterfaceIndex != 0 else {
+            throw BSDNetworkError.interfaceNotFound(index: fromInterfaceIndex)
+        }
+        guard let ip = try InterfaceEnumerator.ipv4Address(forInterface: fromInterfaceIndex) else {
+            throw BSDNetworkError.sendFailed(errno: EADDRNOTAVAIL)
+        }
+
+        let addr = SocketAddress(ipv4Address: in_addr(s_addr: INADDR_BROADCAST), port: targetPort)
+        var message = SocketMessage(payload: data, address: addr)
+
+        var pktinfo = in_pktinfo()
+        pktinfo.ipi_ifindex = fromInterfaceIndex
+        pktinfo.ipi_spec_dst = ip
+
+        let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
+        let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
+        message.controlMessages = [controlMsg]
+
+        _ = try socket.sendmsg(message)
+    }
+
     public func getBoundPort() throws -> UInt16 {
         let localAddr = try socket.getLocalAddress()
         return localAddr.ipv4?.port ?? 0
     }
 
     public func close() {
-        socket.close()
+        queue.sync {
+            socket.close()
+            let ids = Array(pendingReceives.keys)
+            for id in ids {
+                finishReceive(id, with: .failure(BSDNetworkError.socketClosed))
+            }
+        }
     }
 }

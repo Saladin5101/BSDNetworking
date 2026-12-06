@@ -48,7 +48,7 @@ jobs:
       - name: Run SwiftLint
         run: |
           brew install swiftlint
-          swiftlint lint --strict || true
+          swiftlint lint --strict
 
       - name: Build
         run: swift build -v

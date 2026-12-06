@@ -32,7 +32,7 @@ let package = Package(
         .library(
             name: "BSDNetworking",
             targets: ["BSDNetworking"]
-        ),
+        )
     ],
     targets: [
         .target(
@@ -44,6 +44,6 @@ let package = Package(
             name: "BSDNetworkingTests",
             dependencies: ["BSDNetworking"],
             path: "Tests/BSDNetworkingTests"
-        ),
+        )
     ]
 )
