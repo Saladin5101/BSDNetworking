@@ -186,25 +186,26 @@ internal func controlSpace(for messages: [SocketControlMessage]) -> Int {
 }
 
 internal func serialize(controlMessages: [SocketControlMessage], into buffer: UnsafeMutableRawBufferPointer, msghdr: inout msghdr) {
-    // Zero-initialize the entire control buffer so that CMSG_NXTHDR can safely
-    // walk the chain (POSIX requires zero padding after the last cmsghdr).
-    buffer.initializeMemory(as: UInt8.self, repeating: 0)
-
     msghdr.msg_control = buffer.baseAddress
-    msghdr.msg_controllen = socklen_t(buffer.count)
 
+    msghdr.msg_controllen = socklen_t(buffer.count)
+    
     var current = CMSG_FIRSTHDR(&msghdr)
+    var totalWritten = 0
+    
     for msg in controlMessages {
         guard let cmsg = current else { break }
         cmsg.pointee.cmsg_level = msg.level
         cmsg.pointee.cmsg_type = msg.type
-        cmsg.pointee.cmsg_len = socklen_t(CMSG_LEN(msg.data.count))
+        let len = Int(CMSG_LEN(msg.data.count))
+        cmsg.pointee.cmsg_len = socklen_t(len)
+        
+        totalWritten += len
 
-        // SAFE: Copy directly while buffer is alive; no escaping pointers.
-        msg.data.copyBytes(to: UnsafeMutableRawBufferPointer(
-            start: CMSG_DATA(cmsg),
-            count: msg.data.count
-        ))
+        msg.data.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            memcpy(CMSG_DATA(cmsg), base, msg.data.count)
+        }
 
         current = CMSG_NXTHDR(&msghdr, cmsg)
     }
@@ -214,9 +215,13 @@ internal func parse(controlMessagesFrom msghdr: UnsafePointer<msghdr>) -> [Socke
     var result: [SocketControlMessage] = []
     var mutableMsghdr = msghdr.pointee
     var cursor = CMSG_FIRSTHDR(&mutableMsghdr)
+    
+    let rawHeaderSize = MemoryLayout<cmsghdr>.size
+    
     while let cmsg = cursor {
         let header = cmsg.pointee
-        let dataLen = Int(header.cmsg_len) - MemoryLayout<cmsghdr>.size
+        let dataLen = Int(header.cmsg_len) - rawHeaderSize // FIX: Subtract the size of the head real size.
+        
         if dataLen > 0 {
             let data = Data(bytes: CMSG_DATA_CONST(cmsg), count: dataLen)
             result.append(SocketControlMessage(level: header.cmsg_level, type: header.cmsg_type, data: data))

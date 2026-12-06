@@ -1,0 +1,29 @@
+# .swiftlint.yml
+# Configuration for low-level system programming
+
+disabled_rules:
+  # Disable rules that conflict with low-level system programming
+  - identifier_name       # Allow short identifiers like fd, ip, iov
+  - cyclomatic_complexity # Allow complex state machines like recvmsg/sendmsg
+  - force_cast            # Allow force casting during C pointer bridging
+  - force_try             # Allow forced try in low-level routines
+  - force_unwrapping      # Allow unwrapping C pointers we know are non-nil
+  - function_body_length  # C bridging functions are inherently long
+  - type_body_length
+  - file_length
+  - large_tuple           # Allow returning tuples like (Data, SocketAddress, [...])
+  - trailing_whitespace
+
+opt_in_rules:
+  - empty_count
+  - explicit_init
+
+line_length:
+  warning: 150
+  error: 200
+  ignores_comments: true  # Long comments are acceptable for documentation
+
+# Exclude test files and build artifacts
+excluded:
+  - Tests/
+  - .build/

@@ -38,7 +38,32 @@ public final class Socket: @unchecked Sendable {
         return _isClosed
     }
 
-    /// Create a new BSD socket.
+    /// Create a new BSD socket using strongly typed parameters.
+    ///
+    /// This overload provides compile-time type safety: the address family and
+    /// socket type cannot be accidentally transposed. For example, this does not
+    /// compile:
+    ///
+    /// ```swift
+    /// try Socket(domain: .dgram, type: .inet)
+    /// ```
+    ///
+    /// Use the raw `Int32` overload only for uncommon or platform-specific
+    /// constants that are not represented by `AddressFamily` or `SocketType`.
+    ///
+    /// - Parameters:
+    ///   - domain: The address family (for example, `.inet` or `.inet6`).
+    ///   - type: The socket type (for example, `.stream` or `.dgram`).
+    ///   - protocol: Protocol number (for example, `IPPROTO_TCP`, `IPPROTO_UDP`, or `0`).
+    public convenience init(domain: AddressFamily, type: SocketType, protocol: Int32 = 0) throws {
+        try self.init(domain: domain.rawValue, type: type.rawValue, protocol: `protocol`)
+    }
+
+    /// Create a new BSD socket from raw C values.
+    ///
+    /// This catch-all overload is retained for source compatibility and for
+    /// uncommon or platform-specific constants. Prefer the typed overload when
+    /// possible.
     ///
     /// - Parameters:
     ///   - domain: Address family (e.g. `AF_INET`, `AF_INET6`, `AF_UNIX`).
@@ -585,6 +610,18 @@ public final class Socket: @unchecked Sendable {
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
                 SocketAddress(copying: sockaddrPtr, length: len)
             }
+        }
+    }
+    /// Bind the socket to a specific interface index (macOS specific `IP_BOUND_IF`).
+    public func bindToInterface(_ ifIndex: UInt32) throws {
+        try assertOpen()
+        var index = ifIndex
+        let result = withUnsafePointer(to: &index) { ptr in
+            Darwin.setsockopt(fd, IPPROTO_IP, 25, ptr, socklen_t(MemoryLayout<UInt32>.size))
+        }
+        guard result == 0 else {
+            let err = errno
+            throw BSDNetworkError.optionFailed(level: IPPROTO_IP, option: 25, errno: err)
         }
     }
 }

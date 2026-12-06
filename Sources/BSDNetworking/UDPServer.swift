@@ -25,54 +25,45 @@ public final class UDPServer: @unchecked Sendable {
     private let socket: Socket
     private let port: UInt16
     private let receiveBufferSize: Int
+    private let queue = DispatchQueue(label: "com.bsdnetworking.udpserver", qos: .userInitiated)
 
     public init(port: UInt16, receiveBufferSize: Int = 65535) throws {
         self.port = port
         self.receiveBufferSize = receiveBufferSize
 
-        // Create IPv4 UDP socket
-        socket = try Socket(domain: AF_INET, type: SOCK_DGRAM, protocol: IPPROTO_UDP)
+        socket = try Socket(domain: .inet, type: .dgram, protocol: IPPROTO_UDP)
 
-        // Allow binding to privileged ports (requires root or appropriate entitlement)
-        // Allow address reuse for quick restarts
         try socket.enableReuseAddress()
         try socket.enableReusePort()
-
-        // Enable broadcast reception
         try socket.enableBroadcast()
-
-        // CRITICAL: Enable IP_RECVIF to get ingress interface index via recvmsg
         try socket.enableIPv4RecvIf()
-
-        // CRITICAL: Enable IP_PKTINFO to get destination address/interface via recvmsg
         try socket.enableIPv4PacketInfo()
 
-        // Bind to INADDR_ANY on the specified port
+        // Bind to INADDR_ANY
         let anyAddress = in_addr(s_addr: INADDR_ANY)
         let bindAddr = SocketAddress(ipv4Address: anyAddress, port: port)
         try socket.bind(to: bindAddr)
-
-        // Set non-blocking for async integration
-        try socket.setNonBlocking(true)
+        
+        // Note: For async/await compatibility and to avoid messing up non-blocking semantics,
+        // we do not set setNonBlocking(true) here. Instead, blocking calls are offloaded to a DispatchQueue.
     }
 
-    /// Receive a single packet with full ancillary data.
-    ///
-    /// Returns the payload, sender address, and control messages containing
-    /// interface metadata (ingress interface via IP_RECVIF, destination via IP_PKTINFO).
+    /// Receive a single packet with full ancillary data asynchronously.
     public func receive() async throws -> (Data, SocketAddress, [SocketControlMessage]) {
         return try await withCheckedThrowingContinuation { continuation in
-            do {
-                let message = try socket.recvmsg(maxSize: receiveBufferSize)
-                let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
-                continuation.resume(returning: (message.payload, addr, message.controlMessages))
-            } catch {
-                continuation.resume(throwing: error)
+            queue.async {
+                do {
+                    let message = try self.socket.recvmsg(maxSize: self.receiveBufferSize)
+                    let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
+                    continuation.resume(returning: (message.payload, addr, message.controlMessages))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }
 
-    /// Receive a packet synchronously (blocking).
+    /// Receive a packet synchronously (blocking). Useful inside your own loops.
     public func receiveSync() throws -> (Data, SocketAddress, [SocketControlMessage]) {
         let message = try socket.recvmsg(maxSize: receiveBufferSize)
         let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
@@ -80,41 +71,17 @@ public final class UDPServer: @unchecked Sendable {
     }
 
     /// Send a reply to a specific address on a specific interface.
-    ///
-    /// Use the `interfaceIndex` from received packet's `IP_RECVIF` or `IP_PKTINFO`
-    /// to ensure the response goes out the correct interface.
-    public func sendReply(_ data: Data, to address: SocketAddress, interfaceIndex: UInt32? = nil) throws {
+    public func sendReply(_ data: Data, to address: SocketAddress, interfaceIndex: UInt32) throws {
         var message = SocketMessage(payload: data, address: address)
 
-        if let ifIndex = interfaceIndex {
-            // Attach IP_PKTINFO to specify outgoing interface
-            var pktinfo = in_pktinfo()
-            if let ipv4 = address.ipv4 {
-                pktinfo.ipi_addr = ipv4.address
-            }
-            pktinfo.ipi_ifindex = ifIndex
-            pktinfo.ipi_spec_dst = in_addr(s_addr: 0)
-
-            let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
-            let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
-            message.controlMessages = [controlMsg]
-        }
-
-        _ = try socket.sendmsg(message)
-    }
-
-    /// Send a broadcast reply (e.g., DHCP OFFER/ACK to 255.255.255.255).
-    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32) throws {
-        let broadcastAddr = in_addr(s_addr: INADDR_BROADCAST)
-        let addr = SocketAddress(ipv4Address: broadcastAddr, port: port)
-
-        var message = SocketMessage(payload: data, address: addr)
-
-        // Specify the outgoing interface via IP_PKTINFO
+        // Construct IP_PKTINFO
         var pktinfo = in_pktinfo()
-        pktinfo.ipi_addr = in_addr(s_addr: 0) // Let kernel fill source
-        pktinfo.ipi_ifindex = fromInterfaceIndex
-        pktinfo.ipi_spec_dst = in_addr(s_addr: 0)
+        pktinfo.ipi_ifindex = interfaceIndex
+        
+        // Fetch source IP and populate it to prevent EINVAL errors.
+        if let ip = try? InterfaceEnumerator.ipv4Address(forInterface: interfaceIndex) {
+            pktinfo.ipi_spec_dst = ip
+        }
 
         let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
         let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
@@ -123,7 +90,35 @@ public final class UDPServer: @unchecked Sendable {
         _ = try socket.sendmsg(message)
     }
 
-    /// Get the local port we're bound to (useful if port 0 was requested).
+    /// Send a broadcast reply (e.g., DHCP OFFER/ACK to 255.255.255.255:68).
+    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32, targetPort: UInt16 = 68) throws {
+        let broadcastAddr = in_addr(s_addr: INADDR_BROADCAST)
+        
+        // Target port is typically 68 (DHCP Client).
+        let addr = SocketAddress(ipv4Address: broadcastAddr, port: targetPort)
+
+        var message = SocketMessage(payload: data, address: addr)
+
+        var pktinfo = in_pktinfo()
+        pktinfo.ipi_ifindex = fromInterfaceIndex
+        
+        // CRITICAL: Must populate the local IPv4 address, otherwise macOS will return EINVAL.
+        if let ip = try? InterfaceEnumerator.ipv4Address(forInterface: fromInterfaceIndex) {
+            pktinfo.ipi_spec_dst = ip
+        } else {
+            // Fallback: If IP cannot be found (e.g., some virtual interfaces lack IPs),
+            // drop control messages and send broadcast directly.
+            try socket.send(data, to: addr)
+            return
+        }
+
+        let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
+        let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
+        message.controlMessages = [controlMsg]
+
+        _ = try socket.sendmsg(message)
+    }
+
     public func getBoundPort() throws -> UInt16 {
         let localAddr = try socket.getLocalAddress()
         return localAddr.ipv4?.port ?? 0

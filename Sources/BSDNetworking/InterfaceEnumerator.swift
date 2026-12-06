@@ -23,7 +23,7 @@ import Darwin
 /// back to a BSD name (e.g. "en0") and inspect its assigned addresses.
 public final class InterfaceEnumerator {
     public static func allInterfaces() throws -> [NetworkInterface] {
-        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>? = nil
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
         guard Darwin.getifaddrs(&ifaddrsPtr) == 0 else {
             throw BSDNetworkError.receiveFailed(errno: errno)
         }
@@ -49,12 +49,12 @@ public final class InterfaceEnumerator {
             if let addrPtr = ifa.ifa_addr {
                 let storage = copySockaddrToStorage(addrPtr)
 
-                var netmask: sockaddr_storage? = nil
+                var netmask: sockaddr_storage?
                 if let maskPtr = ifa.ifa_netmask {
                     netmask = copySockaddrToStorage(maskPtr)
                 }
 
-                var destination: sockaddr_storage? = nil
+                var destination: sockaddr_storage?
                 if let dstPtr = ifa.ifa_dstaddr {
                     destination = copySockaddrToStorage(dstPtr)
                 }
