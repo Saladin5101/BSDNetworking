@@ -520,7 +520,8 @@ public final class Socket: @unchecked Sendable {
 
                         let address: SocketAddress?
                         if byteCount > 0 || msghdr.msg_namelen > 0 {
-                            address = SocketAddress(copying: UnsafeRawPointer(senderPtr).assumingMemoryBound(to: sockaddr.self), length: msghdr.msg_namelen)
+                            let sockaddrPtr = UnsafeRawPointer(senderPtr).assumingMemoryBound(to: sockaddr.self)
+                            address = SocketAddress(copying: sockaddrPtr, length: msghdr.msg_namelen)
                         } else {
                             address = nil
                         }

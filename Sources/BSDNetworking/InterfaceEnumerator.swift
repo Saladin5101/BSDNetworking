@@ -79,11 +79,9 @@ public final class InterfaceEnumerator {
         guard let iface = interfaces.first(where: { $0.index == index }) else {
             throw BSDNetworkError.interfaceNotFound(index: index)
         }
-        for addr in iface.addresses {
-            if addr.address.ss_family == UInt8(AF_INET) {
-                return withUnsafePointer(to: addr.address) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                }
+        for addr in iface.addresses where addr.address.ss_family == UInt8(AF_INET) {
+            return withUnsafePointer(to: addr.address) { ptr in
+                ptr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             }
         }
         return nil
