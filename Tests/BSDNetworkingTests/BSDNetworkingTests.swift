@@ -99,28 +99,60 @@ final class BSDNetworkingTests: XCTestCase {
         // Use port 0 to let the system assign a random available port.
         // This is CRITICAL for CI, as binding to port 67 requires root privileges which CI lacks.
         let server = try UDPServer(port: 0)
+        defer { server.close() }
         let boundPort = try server.getBoundPort()
         
         // Setup a client socket to send data to the server
         let client = try Socket(domain: .inet, type: .dgram)
+        defer { client.close() }
         let serverAddr = SocketAddress(ipv4String: "127.0.0.1", port: boundPort)!
         let testPayload = "Hello BSDNetworking".data(using: .utf8)!
         
-        // Send asynchronously to avoid deadlocking the test runner
-        DispatchQueue.global().async {
-            try? client.send(testPayload, to: serverAddr)
-        }
+        _ = try client.send(testPayload, to: serverAddr)
         
         // Await the receive
         let (payload, senderAddr, _) = try await server.receive()
         
         XCTAssertEqual(payload, testPayload)
         XCTAssertEqual(senderAddr.family, AF_INET)
-        
-        server.close()
-        client.close()
+
     }
     
+    func testUDPServerCancelsReceiveWithoutClosingSocket() async throws {
+        let server = try UDPServer(port: 0)
+        defer { server.close() }
+
+        let started = expectation(description: "Receive task started")
+        let cancelled = expectation(description: "Receive completed without a datagram")
+        let receiver = Task {
+            started.fulfill()
+            defer { cancelled.fulfill() }
+            do {
+                _ = try await server.receive()
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {
+                // Expected.
+            } catch {
+                XCTFail("Expected CancellationError, got \(error)")
+            }
+        }
+
+        await fulfillment(of: [started], timeout: 2)
+        receiver.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertGreaterThan(try server.getBoundPort(), 0)
+    }
+
+    func testUDPServerBroadcastRejectsUnknownInterface() throws {
+        let server = try UDPServer(port: 0)
+        defer { server.close() }
+
+        let missingIndex = UInt32.max
+        XCTAssertThrowsError(try server.sendBroadcast(Data([1]), fromInterfaceIndex: missingIndex)) { error in
+            XCTAssertEqual(error as? BSDNetworkError, .interfaceNotFound(index: missingIndex))
+        }
+    }
+
     func testUDPServerSyncReceive() throws {
         let server = try UDPServer(port: 0)
         let boundPort = try server.getBoundPort()

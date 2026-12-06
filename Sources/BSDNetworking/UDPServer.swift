@@ -22,13 +22,16 @@ import Darwin
 /// A UDP server that supports receiving broadcast packets with interface metadata
 /// via `recvmsg` and `IP_RECVIF`/`IP_PKTINFO`.
 public final class UDPServer: @unchecked Sendable {
+    private typealias Packet = (Data, SocketAddress, [SocketControlMessage])
+
     private let socket: Socket
-    private let port: UInt16
     private let receiveBufferSize: Int
     private let queue = DispatchQueue(label: "com.bsdnetworking.udpserver", qos: .userInitiated)
 
+    // Accessed only on queue. Removing an entry gives that path sole ownership of completion.
+    private var pendingReceives: [UUID: (Result<Packet, Error>) -> Void] = [:]
+
     public init(port: UInt16, receiveBufferSize: Int = 65535) throws {
-        self.port = port
         self.receiveBufferSize = receiveBufferSize
 
         socket = try Socket(domain: .inet, type: .dgram, protocol: IPPROTO_UDP)
@@ -43,29 +46,79 @@ public final class UDPServer: @unchecked Sendable {
         let anyAddress = in_addr(s_addr: INADDR_ANY)
         let bindAddr = SocketAddress(ipv4Address: anyAddress, port: port)
         try socket.bind(to: bindAddr)
-        
-        // Note: For async/await compatibility and to avoid messing up non-blocking semantics,
-        // we do not set setNonBlocking(true) here. Instead, blocking calls are offloaded to a DispatchQueue.
     }
 
     /// Receive a single packet with full ancillary data asynchronously.
+    /// Cancelling the task stops this receive without closing the server.
     public func receive() async throws -> (Data, SocketAddress, [SocketControlMessage]) {
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                do {
-                    let message = try self.socket.recvmsg(maxSize: self.receiveBufferSize)
-                    let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
-                    continuation.resume(returning: (message.payload, addr, message.controlMessages))
-                } catch {
-                    continuation.resume(throwing: error)
+        try Task.checkCancellation()
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    self.startReceive(id, continuation: continuation)
+                }
+                // Cancellation may have queued its callback before registration was queued.
+                if Task.isCancelled {
+                    cancelReceive(id)
                 }
             }
+        } onCancel: {
+            self.cancelReceive(id)
         }
+    }
+
+    private func startReceive(_ id: UUID, continuation: CheckedContinuation<Packet, Error>) {
+        guard !socket.isClosed else {
+            continuation.resume(throwing: BSDNetworkError.socketClosed)
+            return
+        }
+
+        // Give the dispatch source its own descriptor, which must stay open until
+        // its cancellation handler runs, even if close() closes the server socket.
+        let fd = Darwin.dup(socket.fd)
+        guard fd >= 0 else {
+            continuation.resume(throwing: BSDNetworkError.receiveFailed(errno: errno))
+            return
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setCancelHandler { _ = Darwin.close(fd) }
+        source.setEventHandler {
+            do {
+                // Another receive may have consumed the datagram that made the socket readable.
+                let packet = try self.receivePacket(flags: MSG_DONTWAIT)
+                self.finishReceive(id, with: .success(packet))
+            } catch BSDNetworkError.receiveFailed(let code) where code == EAGAIN || code == EWOULDBLOCK || code == EINTR {
+                return
+            } catch {
+                self.finishReceive(id, with: .failure(error))
+            }
+        }
+        pendingReceives[id] = { result in
+            source.cancel()
+            continuation.resume(with: result)
+        }
+        source.resume()
+    }
+
+    private func cancelReceive(_ id: UUID) {
+        queue.async {
+            self.finishReceive(id, with: .failure(CancellationError()))
+        }
+    }
+
+    private func finishReceive(_ id: UUID, with result: Result<Packet, Error>) {
+        pendingReceives.removeValue(forKey: id)?(result)
     }
 
     /// Receive a packet synchronously (blocking). Useful inside your own loops.
     public func receiveSync() throws -> (Data, SocketAddress, [SocketControlMessage]) {
-        let message = try socket.recvmsg(maxSize: receiveBufferSize)
+        try receivePacket(flags: 0)
+    }
+
+    private func receivePacket(flags: Int32) throws -> Packet {
+        let message = try socket.recvmsg(maxSize: receiveBufferSize, flags: flags)
         let addr = message.address ?? SocketAddress(ipv4Address: in_addr(s_addr: 0), port: 0)
         return (message.payload, addr, message.controlMessages)
     }
@@ -90,27 +143,28 @@ public final class UDPServer: @unchecked Sendable {
         _ = try socket.sendmsg(message)
     }
 
-    /// Send a broadcast reply (e.g., DHCP OFFER/ACK to 255.255.255.255:68).
-    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32, targetPort: UInt16 = 68) throws {
-        let broadcastAddr = in_addr(s_addr: INADDR_BROADCAST)
-        
-        // Target port is typically 68 (DHCP Client).
-        let addr = SocketAddress(ipv4Address: broadcastAddr, port: targetPort)
+    /// Send a broadcast reply to the server's bound port on the given interface.
+    /// DHCP replies must use the overload with `targetPort: 68`.
+    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32) throws {
+        try sendBroadcast(data, fromInterfaceIndex: fromInterfaceIndex, targetPort: getBoundPort())
+    }
 
+    /// Send a broadcast reply to 255.255.255.255 on the given interface and destination port.
+    /// Throws if the interface lookup fails or the interface has no IPv4 address.
+    public func sendBroadcast(_ data: Data, fromInterfaceIndex: UInt32, targetPort: UInt16) throws {
+        guard fromInterfaceIndex != 0 else {
+            throw BSDNetworkError.interfaceNotFound(index: fromInterfaceIndex)
+        }
+        guard let ip = try InterfaceEnumerator.ipv4Address(forInterface: fromInterfaceIndex) else {
+            throw BSDNetworkError.sendFailed(errno: EADDRNOTAVAIL)
+        }
+
+        let addr = SocketAddress(ipv4Address: in_addr(s_addr: INADDR_BROADCAST), port: targetPort)
         var message = SocketMessage(payload: data, address: addr)
 
         var pktinfo = in_pktinfo()
         pktinfo.ipi_ifindex = fromInterfaceIndex
-        
-        // CRITICAL: Must populate the local IPv4 address, otherwise macOS will return EINVAL.
-        if let ip = try? InterfaceEnumerator.ipv4Address(forInterface: fromInterfaceIndex) {
-            pktinfo.ipi_spec_dst = ip
-        } else {
-            // Fallback: If IP cannot be found (e.g., some virtual interfaces lack IPs),
-            // drop control messages and send broadcast directly.
-            try socket.send(data, to: addr)
-            return
-        }
+        pktinfo.ipi_spec_dst = ip
 
         let pktinfoData = withUnsafeBytes(of: pktinfo) { Data($0) }
         let controlMsg = SocketControlMessage(level: IPPROTO_IP, type: IP_PKTINFO, data: pktinfoData)
@@ -125,6 +179,12 @@ public final class UDPServer: @unchecked Sendable {
     }
 
     public func close() {
-        socket.close()
+        queue.sync {
+            socket.close()
+            let ids = Array(pendingReceives.keys)
+            for id in ids {
+                finishReceive(id, with: .failure(BSDNetworkError.socketClosed))
+            }
+        }
     }
 }
