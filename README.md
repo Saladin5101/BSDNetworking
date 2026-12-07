@@ -1,5 +1,6 @@
-# BSDNetworking.framework - Berkeley Sockets for Swift
+# BSDNetworking - Berkeley Sockets for Swift
 
+![AGPLv3](https://www.gnu.org/graphics/agplv3-155x51.png)
 ![CI](https://github.com/Saladin5101/BSDNetworking/actions/workflows/main.yml/badge.svg)
 
 Created by [Saladin5101](https://github.com/Saladin5101)
@@ -74,7 +75,7 @@ If you want to be a contributor, you can:
 Alternatively, you can open an issue to discuss before changing.
 
 ## License
-This framework licensed under GNU Affero GPL Version 3 or later.
+This package licensed under GNU Affero GPL Version 3 or later.
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
