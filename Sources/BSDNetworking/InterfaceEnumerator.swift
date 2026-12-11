@@ -117,7 +117,7 @@ public final class InterfaceEnumerator {
 
         // Copy only up to the size of sockaddr_storage to avoid buffer overflow.
         let safeLen = min(copyLen, MemoryLayout<sockaddr_storage>.size)
-        withUnsafePointer(to: ptr.pointee) { src in
+        _ = withUnsafePointer(to: ptr.pointee) { src in
             memcpy(&storage, src, safeLen)
         }
         return storage
