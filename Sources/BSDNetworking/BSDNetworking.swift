@@ -19,4 +19,4 @@
 /// BSDNetworking – Low-level BSD Socket wrapper for Swift.
 /// Provides IPv4/IPv6 UDP/TCP, ancillary data (interface index), async I/O, and high-level servers for DHCP/TFTP.
 
-public let BSDNetworkingVersion = "1.0.0"
+public let BSDNetworkingVersion = "1.0.1"
