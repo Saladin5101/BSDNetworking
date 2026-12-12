@@ -35,7 +35,7 @@ import PackageDescription
 let package = Package(
     name: "YourProject",
     dependencies: [
-        .package(url: "https://github.com/Saladin5101/BSDNetworking.git", from: "1.0.0")
+        .package(url: "https://github.com/Saladin5101/BSDNetworking.git", from: "1.0.1")
     ],
     targets: [
         .target(
