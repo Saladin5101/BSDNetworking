@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 
 /**
-  * BSDNetworking - A Network Framework of Swift
+  * BSDNetworking - A Network Framework in Swift
   * Copyright (C) 2026  Saladin5101
 
   * This program is free software: you can redistribute it and/or modify
@@ -17,6 +17,7 @@
   * You should have received a copy of the GNU Affero General Public License
   * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  **/
+
 import PackageDescription
 
 let package = Package(
