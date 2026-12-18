@@ -1,4 +1,4 @@
-/**
+/*
   * BSDNetworking - A Network Framework of Swift
   * Copyright (C) 2026  Saladin5101
 
@@ -16,7 +16,7 @@
   * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  **/
 
-/// BSDNetworking – Low-level BSD Socket wrapper for Swift.
-/// Provides IPv4/IPv6 UDP/TCP, ancillary data (interface index), async I/O, and high-level servers for DHCP/TFTP.
+// BSDNetworking – Low-level BSD Socket wrapper for Swift.
+// Provides IPv4/IPv6 UDP/TCP, ancillary data (interface index), async I/O, and high-level servers for DHCP/TFTP.
 
 public let BSDNetworkingVersion = "1.0.1"
