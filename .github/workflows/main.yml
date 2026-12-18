@@ -47,7 +47,7 @@ jobs:
         
       - name: Run SwiftFormat (CHECK ONLY)
         run: |
-          swiftformat --lint . --reportter github-actions-log
+          swiftformat --lint . --reporter github-actions-log
 
       - name: Build
         run: swift build -v
