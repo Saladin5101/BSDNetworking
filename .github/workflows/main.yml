@@ -45,10 +45,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
         
-      - name: Run SwiftLint
+      - name: Run SwiftFormat (CHECK ONLY)
         run: |
-          brew install swiftlint
-          swiftlint lint --strict
+          swiftformat --lint . --reporter github-actions-log
 
       - name: Build
         run: swift build -v

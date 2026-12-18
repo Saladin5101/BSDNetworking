@@ -1,0 +1,29 @@
+# Version of Swift
+--swiftversion 6.0
+
+# Line Length Limit: 123
+--maxwidth 123
+
+# 1TBS Style
+--allman false
+
+# "New Line" Rules: Arguments, Parameters and Collections
+--wraparguments before-first
+--wrapparameters before-first
+--wrapcollections before-first
+
+# Other Common Rules
+--stripunusedargs closure-only
+--self remove
+--importgrouping testable-bottom
+--commas always
+--indent tab
+--smart-tabs true
+
+--disable redundantInternal
+--disable redundantReturn
+--disable redundantSelf
+--disable wrapMultilineStatementBraces
+--disable trailingCommas
+--disable consecutiveSpaces
+--disable sortImports
