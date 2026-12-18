@@ -21,7 +21,8 @@ import Foundation
 
 /// Discovers network interfaces via `getifaddrs()` so you can map an interface index
 /// back to a BSD name (e.g. "en0") and inspect its assigned addresses.
-public enum InterfaceEnumerator {
+// swiftformat:disable:next enumNamespaces
+public final class InterfaceEnumerator {
 	public static func allInterfaces() throws -> [NetworkInterface] {
 		var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
 		guard Darwin.getifaddrs(&ifaddrsPtr) == 0 else {

@@ -26,32 +26,88 @@ if ! swiftformat --version >/dev/null 2>&1; then
     exit 1
 fi
 
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
 # Collect only staged Swift files
-git diff --cached --name-only --diff-filter=ACMR -z -- '*.swift' > "$tmp"
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.swift' > "$tmp/paths"
 
-if [ ! -s "$tmp" ]; then
+if [ ! -s "$tmp/paths" ]; then
     exit 0
 fi
 
+# Keep the original paths and SwiftFormat's configuration lookup in the snapshot.
+mkdir "$tmp/tree"
+cat "$tmp/paths" > "$tmp/snapshot"
+git ls-files -z -- ':(glob)**/.swiftformat' ':(glob)**/.swift-version' >> "$tmp/snapshot"
+xargs -0 sh -ec '
+    tree=$1
+    shift
+    for path do
+        file="$tree/./$path"
+        mkdir -p "${file%/*}"
+        git cat-file blob ":0:$path" > "$file"
+    done
+' sh "$tmp/tree" < "$tmp/snapshot"
+
+format_snapshot() (
+    cd "$tmp/tree" || exit 1
+    xargs -0 sh -c '
+        mode=$1
+        shift
+        for path do
+            shift
+            set -- "$@" "./$path"
+        done
+        if [ "$mode" = lint ]; then
+            set -- --lint "$@"
+        fi
+        swiftformat --cache ignore --verbose "$@"
+    ' sh "$1" < "$tmp/paths"
+)
+
+abort_manual() {
+    echo "Commit aborted. Fix formatting manually with: swiftformat ." >&2
+    echo "Review and stage the intended changes, then retry the commit." >&2
+    exit 1
+}
+
 echo "Checking Swift formatting with SwiftFormat..."
 
-if ! xargs -0 swiftformat --lint --verbose < "$tmp"; then
-    printf "\nSwiftFormat found issues. Auto-fix and re-stage these files? [y/N] "
-    read -r answer
+if ! format_snapshot lint; then
+    if ! {
+        printf '\nSwiftFormat found issues. Auto-fix and re-stage these files? [y/N] ' >&3
+        IFS= read -r answer <&3
+    } 2>/dev/null 3<>/dev/tty; then
+        echo "Could not read an answer from the terminal." >&2
+        abort_manual
+    fi
 
     case "$answer" in
         [yY]|[yY][eE][sS])
             echo "Formatting and re-staging..."
-            xargs -0 swiftformat --verbose < "$tmp"
-            xargs -0 git add -- < "$tmp"
+            format_snapshot fix
+
+            if ! xargs -0 git --literal-pathspecs diff --quiet -- < "$tmp/paths"; then
+                echo "Auto-fix requires all affected Swift files to have no unstaged changes." >&2
+                abort_manual
+            fi
+
+            xargs -0 sh -ec '
+                tree=$1
+                shift
+                for path do
+                    test -f "./$path" && test ! -L "./$path" || exit 1
+                    if ! cmp -s "$tree/$path" "./$path"; then
+                        cp "$tree/$path" "./$path"
+                    fi
+                done
+            ' sh "$tmp/tree" < "$tmp/paths"
+            xargs -0 git --literal-pathspecs add -- < "$tmp/paths"
             echo "Formatting applied. Continuing commit."
             ;;
         *)
-            echo "Commit aborted. Fix formatting manually with: swiftformat ."
-            exit 1
+            abort_manual
             ;;
     esac
 fi
