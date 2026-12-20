@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 
-/**
+/*
   * BSDNetworking - A Network Framework of Swift
   * Copyright (C) 2026  Saladin5101
 
@@ -20,30 +20,30 @@
 import PackageDescription
 
 let package = Package(
-    name: "BSDNetworking",
-    platforms: [
-        .macOS(.v10_15),
-        .iOS(.v13),
-        .tvOS(.v13),
-        .watchOS(.v6),
-        .visionOS(.v1)
-    ],
-    products: [
-        .library(
-            name: "BSDNetworking",
-            targets: ["BSDNetworking"]
-        )
-    ],
-    targets: [
-        .target(
-            name: "BSDNetworking",
-            dependencies: [],
-            path: "Sources/BSDNetworking"
-        ),
-        .testTarget(
-            name: "BSDNetworkingTests",
-            dependencies: ["BSDNetworking"],
-            path: "Tests/BSDNetworkingTests"
-        )
-    ]
+	name: "BSDNetworking",
+	platforms: [
+		.macOS(.v10_15),
+		.iOS(.v13),
+		.tvOS(.v13),
+		.watchOS(.v6),
+		.visionOS(.v1)
+	],
+	products: [
+		.library(
+			name: "BSDNetworking",
+			targets: ["BSDNetworking"]
+		)
+	],
+	targets: [
+		.target(
+			name: "BSDNetworking",
+			dependencies: [],
+			path: "Sources/BSDNetworking"
+		),
+		.testTarget(
+			name: "BSDNetworkingTests",
+			dependencies: ["BSDNetworking"],
+			path: "Tests/BSDNetworkingTests"
+		)
+	]
 )

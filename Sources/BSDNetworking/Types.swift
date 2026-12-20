@@ -1,4 +1,4 @@
-/**
+/*
   * BSDNetworking - A Network Framework of Swift
   * Copyright (C) 2026  Saladin5101
 
@@ -21,37 +21,37 @@ import Foundation
 
 /// One layer-3 address attached to a network interface.
 public struct NetworkInterfaceAddress: Sendable {
-  public let address: sockaddr_storage
-  public let netmask: sockaddr_storage?
-  public let destination: sockaddr_storage?  // point-to-point peer, if any
+	public let address: sockaddr_storage
+	public let netmask: sockaddr_storage?
+	public let destination: sockaddr_storage?  // point-to-point peer, if any
 
-  public init(
-    address: sockaddr_storage,
-    netmask: sockaddr_storage?,
-    destination: sockaddr_storage?
-  ) {
-    self.address = address
-    self.netmask = netmask
-    self.destination = destination
-  }
+	public init(
+		address: sockaddr_storage,
+		netmask: sockaddr_storage?,
+		destination: sockaddr_storage?
+	) {
+		self.address = address
+		self.netmask = netmask
+		self.destination = destination
+	}
 }
 
 /// A network interface as reported by `getifaddrs`.
 public struct NetworkInterface: Sendable {
-  public let name: String  // e.g. "en0"
-  public let index: UInt32  // interface index (ifindex)
-  public let flags: UInt32  // IFF_* flags
-  public var addresses: [NetworkInterfaceAddress]
+	public let name: String  // e.g. "en0"
+	public let index: UInt32  // interface index (ifindex)
+	public let flags: UInt32  // IFF_* flags
+	public var addresses: [NetworkInterfaceAddress]
 
-  public init(
-    name: String,
-    index: UInt32,
-    flags: UInt32,
-    addresses: [NetworkInterfaceAddress]
-  ) {
-    self.name = name
-    self.index = index
-    self.flags = flags
-    self.addresses = addresses
-  }
+	public init(
+		name: String,
+		index: UInt32,
+		flags: UInt32,
+		addresses: [NetworkInterfaceAddress]
+	) {
+		self.name = name
+		self.index = index
+		self.flags = flags
+		self.addresses = addresses
+	}
 }
